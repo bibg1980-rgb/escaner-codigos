@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Escaner de codigos</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 12px; background: #f4f5f7; color: #222; }
+  h1 { font-size: 20px; margin: 4px 0 12px; }
+  .card { background: #fff; border-radius: 12px; padding: 12px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  video { width: 100%; border-radius: 10px; background: #000; max-height: 50vh; object-fit: cover; }
+  label { display: block; font-size: 14px; margin: 10px 0 4px; color: #444; }
+  input[type=text], input[type=number], textarea { width: 100%; box-sizing: border-box; font-size: 18px; padding: 10px; border: 1px solid #bbb; border-radius: 8px; background: #fff; }
+  .tipo { display: flex; gap: 8px; }
+  .tipo label { flex: 1; margin: 0; border: 1px solid #bbb; border-radius: 8px; padding: 12px; text-align: center; font-size: 16px; background: #fff; color: #222; }
+  .tipo input { margin-right: 6px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button { width: 100%; font-size: 18px; padding: 14px; border: 0; border-radius: 10px; background: #1565c0; color: #fff; margin-top: 10px; }
+  button.sec { background: #607d8b; }
+  button:disabled { background: #9e9e9e; }
+  .hint { font-size: 14px; color: #666; margin-top: 6px; }
+  #msg { margin-top: 10px; font-size: 16px; min-height: 22px; white-space: pre-wrap; }
+  .ok { color: #1b7e2c; } .err { color: #b00020; }
+</style>
+</head>
+<body>
+<h1>Escaner de codigos</h1>
+
+<div class="card">
+  <video id="video" playsinline muted></video>
+  <div class="row">
+    <button id="btnCam" class="sec">Iniciar camara</button>
+    <button id="btnStop" class="sec">Detener</button>
+  </div>
+  <label for="codigo">Codigo (escaneado o escrito a mano)</label>
+  <input id="codigo" type="text" inputmode="numeric" autocomplete="off">
+  <div id="formato" class="hint">Formato: Manual</div>
+</div>
+
+<div class="card">
+  <label>Tipo</label>
+  <div class="tipo">
+    <label><input type="radio" name="tipo" value="Bodega" checked>Bodega</label>
+    <label><input type="radio" name="tipo" value="Medidor">Medidor</label>
+  </div>
+  <label for="cantidad">Cantidad / Lectura</label>
+  <input id="cantidad" type="text" inputmode="decimal" autocomplete="off">
+  <label for="usuario">Usuario</label>
+  <input id="usuario" type="text" autocomplete="name">
+  <label for="notas">Notas</label>
+  <textarea id="notas" rows="2"></textarea>
+  <button id="btnSave">Guardar</button>
+  <div id="msg"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>
+const CONFIG = {
+  url: "https://script.google.com/macros/s/AKfycbwiRR5UzLUPgFXP9K_WILDjIOfbIPSDiUUmfnc2-OQkc2HucLQ-Djthwav79WBvk88gbg/exec",
+  token: "tk_Escaneos_7hQ2xR9mW4pL8zKc",
+  hoja: "Escaneos"
+};
+
+const $ = id => document.getElementById(id);
+const video = $("video");
+let formato = "Manual";
+let stream = null, zxingControls = null, detector = null, scanning = false;
+
+function mostrar(texto, clase) {
+  const m = $("msg");
+  m.textContent = texto;
+  m.className = clase || "";
+}
+
+function onCode(texto, fmt) {
+  if (!texto) return;
+  $("codigo").value = texto;
+  formato = fmt;
+  $("formato").textContent = "Formato: " + fmt;
+  if (navigator.vibrate) navigator.vibrate(120);
+  stopCamera();
+}
+
+function stopCamera() {
+  scanning = false;
+  if (zxingControls) { try { zxingControls.stop(); } catch (e) {} zxingControls = null; }
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.srcObject = null;
+}
+
+async function startCamera() {
+  stopCamera();
+  mostrar("");
+  try {
+    if ("BarcodeDetector" in window) {
+      const soportados = await BarcodeDetector.getSupportedFormats();
+      const wanted = ["ean_13", "code_128"].filter(f => soportados.includes(f));
+      if (wanted.length) {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+        video.srcObject = stream;
+        await video.play();
+        detector = new BarcodeDetector({ formats: wanted });
+        scanning = true;
+        loopDetector();
+        return;
+      }
+    }
+    // Fallback (iPhone y navegadores sin BarcodeDetector): ZXing
+    const hints = new Map();
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128]);
+    const reader = new ZXing.BrowserMultiFormatReader(hints);
+    zxingControls = await reader.decodeFromConstraints(
+      { video: { facingMode: { ideal: "environment" } }, audio: false },
+      video,
+      (result) => {
+        if (result) {
+          const fmt = result.getBarcodeFormat() === ZXing.BarcodeFormat.EAN_13 ? "EAN-13" : "Code 128";
+          onCode(result.getText(), fmt);
+        }
+      }
+    );
+  } catch (e) {
+    stopCamera();
+    mostrar("No se pudo abrir la camara: " + e.message + ". Puedes escribir el codigo a mano.", "err");
+  }
+}
+
+async function loopDetector() {
+  if (!scanning) return;
+  try {
+    const codes = await detector.detect(video);
+    if (codes.length) {
+      const c = codes[0];
+      onCode(c.rawValue, c.format === "ean_13" ? "EAN-13" : "Code 128");
+      return;
+    }
+  } catch (e) { /* frame no legible, seguir */ }
+  setTimeout(loopDetector, 150);
+}
+
+$("btnCam").addEventListener("click", startCamera);
+$("btnStop").addEventListener("click", stopCamera);
+$("codigo").addEventListener("input", () => { formato = "Manual"; $("formato").textContent = "Formato: Manual"; });
+
+async function guardar() {
+  const codigo = $("codigo").value.trim();
+  const cantidad = $("cantidad").value.trim();
+  if (!codigo) { mostrar("Falta el codigo.", "err"); return; }
+  if (!cantidad) { mostrar("Falta la cantidad o lectura.", "err"); return; }
+
+  const usuario = $("usuario").value.trim();
+  localStorage.setItem("usuario", usuario);
+
+  const payload = {
+    token: CONFIG.token,
+    hoja: CONFIG.hoja,
+    fecha: new Date().toISOString(),
+    tipo: document.querySelector('input[name="tipo"]:checked').value,
+    codigo: codigo,
+    formato: formato,
+    cantidad: cantidad,
+    usuario: usuario,
+    notas: $("notas").value.trim()
+  };
+
+  const btn = $("btnSave");
+  btn.disabled = true;
+  mostrar("Guardando...");
+  try {
+    const r = await fetch(CONFIG.url, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json();
+    if (j.ok) {
+      mostrar("Guardado en la hoja.", "ok");
+      $("codigo").value = "";
+      $("cantidad").value = "";
+      $("notas").value = "";
+      formato = "Manual";
+      $("formato").textContent = "Formato: Manual";
+    } else {
+      mostrar("Error: " + (j.error || "desconocido"), "err");
+    }
+  } catch (e) {
+    mostrar("No se pudo confirmar el envio: " + e.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("btnSave").addEventListener("click", guardar);
+$("usuario").value = localStorage.getItem("usuario") || "";
+</script>
+</body>
+</html>
